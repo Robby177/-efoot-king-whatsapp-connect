@@ -8,11 +8,11 @@ form.addEventListener("submit", async (event) => {
     const response = await fetch("/auth/login", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ username: data.get("username"), password: data.get("password") })
+      body: JSON.stringify({ email: data.get("email"), password: data.get("password") })
     });
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || "Sign in failed.");
-    window.location.assign("/");
+    window.location.assign("/admin");
   } catch (error) {
     errorBox.textContent = error.message || "Unable to sign in. Try again.";
   }
