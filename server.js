@@ -1,6 +1,7 @@
 const express = require("express");
 const path = require("path");
 const crypto = require("crypto");
+const nodemailer = require("nodemailer");
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -50,10 +51,43 @@ function setSession(res) {
 }
 
 const loginAttempts = new Map();
+const securityAlertSentAt = new Map();
+
+async function sendSecurityAlert({ ip, attemptedEmail, failedAttempts }) {
+  const host = process.env.SMTP_HOST;
+  const user = process.env.SMTP_USER;
+  const pass = process.env.SMTP_PASS;
+  const recipient = process.env.SECURITY_ALERT_EMAIL || process.env.ADMIN_EMAIL;
+  if (!host || !user || !pass || !recipient) {
+    console.warn("Security alert email not sent: configure SMTP_HOST, SMTP_USER, SMTP_PASS, and SECURITY_ALERT_EMAIL (or ADMIN_EMAIL).");
+    return;
+  }
+  const transporter = nodemailer.createTransport({
+    host,
+    port: Number(process.env.SMTP_PORT || 465),
+    secure: String(process.env.SMTP_SECURE || "true").toLowerCase() === "true",
+    auth: { user, pass }
+  });
+  await transporter.sendMail({
+    from: process.env.SMTP_FROM || user,
+    to: recipient,
+    subject: "EFoot King security alert: repeated failed login attempts",
+    text: [
+      "EFoot King detected repeated failed attempts to access the admin account.",
+      "",
+      `Time (UTC): ${new Date().toISOString()}`,
+      `Source IP: ${ip}`,
+      `Login email entered: ${String(attemptedEmail || "(not provided)").slice(0, 200)}`,
+      `Failed attempts from this IP in the last 15 minutes: ${failedAttempts}`,
+      "",
+      "If this was not you, use a strong unique admin password and review your hosting access logs."
+    ].join("\n")
+  });
+}
 app.get("/health", (_req, res) => res.json({ status: "ok", app: "EFoot King WhatsApp Connect" }));
 app.get("/auth/status", (req, res) => res.json({ authenticated: validSession(req) }));
 
-app.post("/auth/login", (req, res) => {
+app.post("/auth/login", async (req, res) => {
   const ip = req.ip || req.socket.remoteAddress || "unknown";
   const now = Date.now();
   const recent = (loginAttempts.get(ip) || []).filter(t => now - t < 15 * 60 * 1000);
@@ -66,6 +100,13 @@ app.post("/auth/login", (req, res) => {
       !safeEqual(password, process.env.ADMIN_PASSWORD)) {
     recent.push(now);
     loginAttempts.set(ip, recent);
+    const lastAlert = securityAlertSentAt.get(ip) || 0;
+    if (recent.length >= 3 && now - lastAlert >= 15 * 60 * 1000) {
+      securityAlertSentAt.set(ip, now);
+      sendSecurityAlert({ ip, attemptedEmail: email, failedAttempts: recent.length }).catch(error => {
+        console.error("Security alert email failed:", error.message);
+      });
+    }
     return res.status(401).json({ error: "Incorrect email or password." });
   }
   loginAttempts.delete(ip);
