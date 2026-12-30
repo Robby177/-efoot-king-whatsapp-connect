@@ -6,3 +6,7 @@ fetch("/health")
   .catch(() => {
     console.warn("The dashboard health check could not be completed.");
   });
+document.getElementById("logout-button")?.addEventListener("click", async () => {
+  await fetch("/auth/logout", { method: "POST" });
+  window.location.assign("/login");
+});
