@@ -6,8 +6,12 @@ const app = express();
 const PORT = process.env.PORT || 3000;
 const COOKIE_NAME = "ek_admin_session";
 const SESSION_TTL = 8 * 60 * 60 * 1000;
+const processedMessages = new Set();
 
-app.use(express.json({ limit: "1mb" }));
+app.use(express.json({
+  limit: "1mb",
+  verify: (req, _res, buffer) => { req.rawBody = Buffer.from(buffer); }
+}));
 
 function safeEqual(a, b) {
   const left = Buffer.from(String(a || ""));
@@ -16,7 +20,7 @@ function safeEqual(a, b) {
 }
 
 function sign(value) {
-  return crypto.createHmac("sha256", process.env.ADMIN_SESSION_SECRET || process.env.ADMIN_PASSWORD).update(value).digest("hex");
+  return crypto.createHmac("sha256", process.env.ADMIN_SESSION_SECRET || process.env.ADMIN_PASSWORD || "missing-admin-secret").update(value).digest("hex");
 }
 
 function validSession(req) {
@@ -74,6 +78,53 @@ app.post("/auth/logout", (_req, res) => {
   res.json({ ok: true });
 });
 
+function verifyMetaSignature(req) {
+  const secret = process.env.META_APP_SECRET;
+  if (!secret) return true; // Configure META_APP_SECRET in production to authenticate webhook deliveries.
+  const signature = req.get("x-hub-signature-256") || "";
+  if (!signature.startsWith("sha256=") || !req.rawBody) return false;
+  const expected = "sha256=" + crypto.createHmac("sha256", secret).update(req.rawBody).digest("hex");
+  return safeEqual(signature, expected);
+}
+
+async function sendAutomaticReply(to, phoneNumberId, messageId) {
+  const token = process.env.WHATSAPP_ACCESS_TOKEN;
+  const version = process.env.META_GRAPH_VERSION;
+  if (!token || !version || !phoneNumberId) {
+    console.error("Auto-reply not sent: set WHATSAPP_ACCESS_TOKEN, META_GRAPH_VERSION, and WHATSAPP_PHONE_NUMBER_ID.");
+    return;
+  }
+  if (messageId && processedMessages.has(messageId)) return;
+  if (messageId) {
+    processedMessages.add(messageId);
+    if (processedMessages.size > 10000) processedMessages.clear();
+  }
+
+  const replyText = process.env.WHATSAPP_AUTO_REPLY_TEXT ||
+    "Thanks for contacting us! We have received your message and will get back to you shortly.";
+  const endpoint = `https://graph.facebook.com/${version}/${phoneNumberId}/messages`;
+  const response = await fetch(endpoint, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({
+      messaging_product: "whatsapp",
+      recipient_type: "individual",
+      to,
+      type: "text",
+      text: { preview_url: false, body: replyText }
+    })
+  });
+  if (!response.ok) {
+    const detail = await response.text();
+    console.error("WhatsApp auto-reply failed:", response.status, detail);
+  } else {
+    console.log("Automatic WhatsApp reply sent.");
+  }
+}
+
 // Meta's webhook must remain publicly reachable for verification and event delivery.
 app.get("/webhooks/whatsapp", (req, res) => {
   const verifyToken = process.env.META_VERIFY_TOKEN;
@@ -85,9 +136,23 @@ app.get("/webhooks/whatsapp", (req, res) => {
 });
 
 app.post("/webhooks/whatsapp", (req, res) => {
-  console.log("WhatsApp webhook event received");
-  console.log(JSON.stringify(req.body));
+  if (!verifyMetaSignature(req)) return res.sendStatus(401);
+  // Acknowledge quickly; process message events asynchronously.
   res.sendStatus(200);
+  const entries = req.body?.entry || [];
+  for (const entry of entries) {
+    for (const change of entry.changes || []) {
+      const value = change.value || {};
+      const phoneNumberId = value.metadata?.phone_number_id || process.env.WHATSAPP_PHONE_NUMBER_ID;
+      for (const message of value.messages || []) {
+        if (message.type === "text" && message.from) {
+          sendAutomaticReply(message.from, phoneNumberId, message.id).catch(error => {
+            console.error("WhatsApp auto-reply error:", error.message);
+          });
+        }
+      }
+    }
+  }
 });
 
 app.get("/styles.css", (_req, res) => res.sendFile(path.join(__dirname, "public", "styles.css")));
