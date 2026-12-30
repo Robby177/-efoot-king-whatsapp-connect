@@ -30,7 +30,7 @@ function validSession(req) {
   if (!safeEqual(signature, sign(payload))) return false;
   try {
     const data = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
-    return data.exp > Date.now() && data.user === process.env.ADMIN_USERNAME;
+    return data.exp > Date.now() && data.user === process.env.ADMIN_EMAIL;
   } catch {
     return false;
   }
@@ -38,7 +38,7 @@ function validSession(req) {
 
 function setSession(res) {
   const payload = Buffer.from(JSON.stringify({
-    user: process.env.ADMIN_USERNAME,
+    user: process.env.ADMIN_EMAIL,
     exp: Date.now() + SESSION_TTL
   })).toString("base64url");
   const token = payload + "." + sign(payload);
@@ -47,7 +47,6 @@ function setSession(res) {
 
 const loginAttempts = new Map();
 app.get("/health", (_req, res) => res.json({ status: "ok", app: "EFoot King WhatsApp Connect" }));
-
 app.get("/auth/status", (req, res) => res.json({ authenticated: validSession(req) }));
 
 app.post("/auth/login", (req, res) => {
@@ -55,13 +54,15 @@ app.post("/auth/login", (req, res) => {
   const now = Date.now();
   const recent = (loginAttempts.get(ip) || []).filter(t => now - t < 15 * 60 * 1000);
   if (recent.length >= 8) return res.status(429).json({ error: "Too many attempts. Try again in 15 minutes." });
-  const configured = process.env.ADMIN_USERNAME && process.env.ADMIN_PASSWORD;
-  if (!configured) return res.status(503).json({ error: "Admin login is not configured yet." });
-  const { username, password } = req.body || {};
-  if (!safeEqual(username, process.env.ADMIN_USERNAME) || !safeEqual(password, process.env.ADMIN_PASSWORD)) {
+  if (!process.env.ADMIN_EMAIL || !process.env.ADMIN_PASSWORD) {
+    return res.status(503).json({ error: "Admin email and password have not been configured yet." });
+  }
+  const { email, password } = req.body || {};
+  if (!safeEqual(String(email || "").trim().toLowerCase(), process.env.ADMIN_EMAIL.trim().toLowerCase()) ||
+      !safeEqual(password, process.env.ADMIN_PASSWORD)) {
     recent.push(now);
     loginAttempts.set(ip, recent);
-    return res.status(401).json({ error: "Incorrect username or password." });
+    return res.status(401).json({ error: "Incorrect email or password." });
   }
   loginAttempts.delete(ip);
   setSession(res);
@@ -89,19 +90,19 @@ app.post("/webhooks/whatsapp", (req, res) => {
   res.sendStatus(200);
 });
 
-// Only dashboard assets are public. The dashboard HTML itself requires a valid admin session.
 app.get("/styles.css", (_req, res) => res.sendFile(path.join(__dirname, "public", "styles.css")));
 app.get("/app.js", (_req, res) => res.sendFile(path.join(__dirname, "public", "app.js")));
 app.get("/login.js", (_req, res) => res.sendFile(path.join(__dirname, "public", "login.js")));
-app.get("/login", (_req, res) => res.sendFile(path.join(__dirname, "public", "login.html")));
-
-app.get("/", (req, res) => {
-  if (!validSession(req)) return res.redirect("/login");
+app.get("/admin/login", (_req, res) => res.sendFile(path.join(__dirname, "public", "login.html")));
+app.get("/login", (_req, res) => res.redirect("/admin/login"));
+app.get("/admin", (req, res) => {
+  if (!validSession(req)) return res.redirect("/admin/login");
   return res.sendFile(path.join(__dirname, "public", "index.html"));
 });
+app.get("/", (_req, res) => res.redirect("/admin"));
 
 app.get("*", (req, res) => {
-  if (!validSession(req)) return res.redirect("/login");
+  if (!validSession(req)) return res.redirect("/admin/login");
   res.sendFile(path.join(__dirname, "public", "index.html"));
 });
 
