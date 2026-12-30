@@ -16,13 +16,13 @@ function safeEqual(a, b) {
 }
 
 function sign(value) {
-  return crypto.createHmac("sha256", process.env.ADMIN_SESSION_SECRET).update(value).digest("hex");
+  return crypto.createHmac("sha256", process.env.ADMIN_SESSION_SECRET || process.env.ADMIN_PASSWORD).update(value).digest("hex");
 }
 
 function validSession(req) {
   const cookie = req.headers.cookie || "";
   const item = cookie.split(";").map(v => v.trim()).find(v => v.startsWith(COOKIE_NAME + "="));
-  if (!item || !process.env.ADMIN_SESSION_SECRET) return false;
+  if (!item || !(process.env.ADMIN_SESSION_SECRET || process.env.ADMIN_PASSWORD)) return false;
   const token = decodeURIComponent(item.slice(COOKIE_NAME.length + 1));
   const parts = token.split(".");
   if (parts.length !== 2) return false;
@@ -55,7 +55,7 @@ app.post("/auth/login", (req, res) => {
   const now = Date.now();
   const recent = (loginAttempts.get(ip) || []).filter(t => now - t < 15 * 60 * 1000);
   if (recent.length >= 8) return res.status(429).json({ error: "Too many attempts. Try again in 15 minutes." });
-  const configured = process.env.ADMIN_USERNAME && process.env.ADMIN_PASSWORD && process.env.ADMIN_SESSION_SECRET;
+  const configured = process.env.ADMIN_USERNAME && process.env.ADMIN_PASSWORD;
   if (!configured) return res.status(503).json({ error: "Admin login is not configured yet." });
   const { username, password } = req.body || {};
   if (!safeEqual(username, process.env.ADMIN_USERNAME) || !safeEqual(password, process.env.ADMIN_PASSWORD)) {
