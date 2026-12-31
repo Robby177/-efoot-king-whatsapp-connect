@@ -17,3 +17,13 @@ services:
         sync: false
       - key: META_APP_SECRET
         sync: false
+      - key: META_APP_SECRET
+        sync: false
+      - key: MESSENGER_PAGE_ACCESS_TOKEN
+        sync: false
+      - key: MESSENGER_PAGE_ID
+        sync: false
+      - key: MESSENGER_AUTO_REPLY_TEXT
+        sync: false
+      - key: META_GRAPH_VERSION
+        value: v23.0
