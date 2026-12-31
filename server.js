@@ -166,6 +166,44 @@ async function sendAutomaticReply(to, phoneNumberId, messageId) {
   }
 }
 
+function verifyMessengerSignature(req) {
+  const secret = process.env.META_APP_SECRET;
+  if (!secret) return false;
+  const signature = req.get('x-hub-signature-256') || '';
+  if (!signature.startsWith('sha256=') || !req.rawBody) return false;
+  const expected = 'sha256=' + crypto.createHmac('sha256', secret).update(req.rawBody).digest('hex');
+  return safeEqual(signature, expected);
+}
+
+app.get('/messenger/status', (_req, res) => {
+  res.json({ configured: Boolean(process.env.META_VERIFY_TOKEN && process.env.META_APP_SECRET && process.env.MESSENGER_PAGE_ACCESS_TOKEN && process.env.MESSENGER_PAGE_ID), webhookUrl: '/webhooks/messenger', pageId: process.env.MESSENGER_PAGE_ID ? 'configured' : 'missing', autoReplyEnabled: Boolean(process.env.MESSENGER_AUTO_REPLY_TEXT) });
+});
+
+async function sendMessengerReply(recipientId, messageId) {
+  const token = process.env.MESSENGER_PAGE_ACCESS_TOKEN;
+  const version = process.env.META_GRAPH_VERSION || 'v23.0';
+  if (!token || !recipientId) { console.error('Messenger reply not sent: configure MESSENGER_PAGE_ACCESS_TOKEN.'); return; }
+  if (messageId && processedMessages.has('messenger:' + messageId)) return;
+  if (messageId) processedMessages.add('messenger:' + messageId);
+  const response = await fetch('https://graph.facebook.com/' + version + '/me/messages?access_token=' + encodeURIComponent(token), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ recipient: { id: recipientId }, messaging_type: 'RESPONSE', message: { text: process.env.MESSENGER_AUTO_REPLY_TEXT || 'Thanks for messaging EFoot King! We have received your message and will reply shortly.' } }) });
+  if (!response.ok) console.error('Messenger auto-reply failed:', response.status, await response.text());
+  else console.log('Messenger automatic reply sent.');
+}
+
+app.get('/webhooks/messenger', (req, res) => {
+  const verifyToken = process.env.META_VERIFY_TOKEN;
+  if (req.query['hub.mode'] === 'subscribe' && verifyToken && safeEqual(req.query['hub.verify_token'], verifyToken)) return res.status(200).send(String(req.query['hub.challenge'] || ''));
+  return res.sendStatus(403);
+});
+
+app.post('/webhooks/messenger', (req, res) => {
+  if (!verifyMessengerSignature(req)) return res.sendStatus(401);
+  if (req.body?.object !== 'page') return res.sendStatus(404);
+  res.sendStatus(200);
+  for (const entry of req.body.entry || []) for (const event of entry.messaging || []) {
+    if (event.message && !event.message.is_echo && event.sender?.id && !event.message.is_deleted) sendMessengerReply(event.sender.id, event.message.mid).catch(error => console.error('Messenger reply error:', error.message));
+  }
+});
 // Meta's webhook must remain publicly reachable for verification and event delivery.
 app.get("/webhooks/whatsapp", (req, res) => {
   const verifyToken = process.env.META_VERIFY_TOKEN;
